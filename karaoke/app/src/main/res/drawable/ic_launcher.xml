@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Microphone on a dark round badge, amber like the app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#0d0e11" android:pathData="M54,4a50,50 0,1 1,0 100a50,50 0,1 1,0 -100z" />
+    <path android:fillColor="#ffb340" android:pathData="M54,24c-7.2,0 -12,4.8 -12,12v18c0,7.2 4.8,12 12,12s12,-4.8 12,-12V36c0,-7.2 -4.8,-12 -12,-12z" />
+    <path android:fillColor="#00000000" android:strokeColor="#ffb340" android:strokeWidth="5"
+        android:strokeLineCap="round" android:pathData="M34,52c0,11 9,20 20,20s20,-9 20,-20M54,72v12M44,84h20" />
+</vector>
