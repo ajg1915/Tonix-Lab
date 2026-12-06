@@ -2,6 +2,14 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -28,7 +36,22 @@ jobs:
         working-directory: android
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
+      - name: Name the APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk TonixLab.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: tonix-lab-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: TonixLab.apk
+
+      # A fixed "android-latest" release, so the phone can always download from the same link:
+      # https://github.com/ajg1915/tonix-lab/releases/download/android-latest/TonixLab.apk
+      - name: Publish to the android-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest TonixLab.apk \
+            --title "Tonix Lab Android (latest)" \
+            --notes "Built from ${GITHUB_SHA::7}. Open this page on your phone and tap TonixLab.apk to install." \
+            --target "$GITHUB_SHA" --latest=false
