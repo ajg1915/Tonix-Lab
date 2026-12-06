@@ -826,10 +826,14 @@ class MainActivity : Activity(), Engine.Listener {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(btn(if (playing) "Stop" else "Play") { if (playingId == r.id) { stopPlayer(); renderRecs() } else playRec(r) }.also { styleBtn(it, playing) }, weighted())
+                addView(btn("Download") { downloadRec(r) }.also { styleBtn(it, true) }, weighted())
+            }
+            val row2 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 addView(btn("Share") { shareRec(r) }, weighted())
                 addView(btn("Delete") { confirm("Delete this recording? This cannot be undone.") { if (playingId == r.id) stopPlayer(); store.deleteRecording(r); renderRecs() } }, weighted())
             }
-            recList.addView(card(name, info, row), lp(12))
+            recList.addView(card(name, info, row, row2), lp(12))
         }
     }
 
@@ -860,6 +864,28 @@ class MainActivity : Activity(), Engine.Listener {
         }
         player = null
         playingId = null
+    }
+
+    private fun downloadRec(r: Store.Recording) {
+        val choices = arrayOf("M4A · smaller, plays everywhere", "WAV · full studio quality")
+        AlertDialog.Builder(this)
+            .setTitle("Download to your phone")
+            .setItems(choices) { _, which ->
+                val m4a = which == 0
+                toast(if (m4a) "Making the M4A…" else "Saving…")
+                thread(name = "karaoke-download") {
+                    val msg = try {
+                        "Saved to Downloads › Karaoke: " + store.download(r, m4a)
+                    } catch (e: Exception) {
+                        "Could not download: ${e.message ?: "unknown error"}"
+                    }
+                    ui.post {
+                        AlertDialog.Builder(this).setMessage(msg).setPositiveButton("OK", null).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun shareRec(r: Store.Recording) {

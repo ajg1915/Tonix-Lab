@@ -8,7 +8,7 @@ An Android karaoke app. Sing into a USB / Type-C mic while the backing track pla
 - **Lyrics**: paste lyrics for each song or load a `.txt` / `.lrc` file. LRC lyrics (`[01:23.45] line`) light up in time; plain lyrics scroll along with the song.
 - **Sing**: the mic comes from your Type-C mic and the music goes to your wireless buds, at the same time. The app measures the Bluetooth delay and lines your voice up with the track. Settings has an Align slider for a manual nudge.
 - **Voice effects**: Dry, Studio, Hall, Echo, Old Soul and Stadium. Your voice is recorded clean, and the effect is added when the recording is mixed.
-- **Recordings**: play, share or delete your takes. Each one is also saved in **Music › Karaoke** on the phone.
+- **Recordings**: play, download (M4A or WAV, to Downloads › Karaoke), share or delete your takes. Each one is also saved in **Music › Karaoke** on the phone.
 
 ## Install
 

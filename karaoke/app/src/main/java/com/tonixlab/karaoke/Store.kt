@@ -134,6 +134,40 @@ class Store(private val ctx: Context) {
         File(recDir, "${r.id}.json").delete()
     }
 
+    /**
+     * Saves a copy of a recording in the phone's Downloads › Karaoke folder.
+     * WAV is the full-quality file; M4A is about a tenth of the size and plays everywhere.
+     * Returns the file name that was saved.
+     */
+    fun download(r: Recording, m4a: Boolean): String {
+        val base = "${r.song.take(40)} - ${r.label}".replace(Regex("[^A-Za-z0-9 ._()-]"), "_").trim()
+        val name = base + if (m4a) ".m4a" else ".wav"
+        var tmp: File? = null
+        val src = if (m4a) {
+            File(ctx.cacheDir, "${r.id}.m4a").also { tmp = it; Aac.encode(r.mix, it) }
+        } else {
+            r.mix
+        }
+        try {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, if (m4a) "audio/mp4" else "audio/wav")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Karaoke")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val col = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = ctx.contentResolver.insert(col, values) ?: throw IllegalStateException("Downloads is not available")
+            ctx.contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
+                ?: throw IllegalStateException("Could not write to Downloads")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            ctx.contentResolver.update(uri, values, null, null)
+            return name
+        } finally {
+            tmp?.delete()
+        }
+    }
+
     private fun publish(f: File, name: String): Uri? = try {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
