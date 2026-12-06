@@ -15,7 +15,9 @@ An Android karaoke app. Sing into a USB / Type-C mic while the backing track pla
 Every change to this folder pushed to `main` is built for free by GitHub Actions and published to the **karaoke-latest** release:
 https://github.com/ajg1915/Tonix-Lab/releases/download/karaoke-latest/Karaoke.apk
 
-Android installs an update only if it is signed with the same key as the version already on the phone. To keep one key across builds, add a repository secret named `KARAOKE_KEYSTORE` that holds the base64 of a debug keystore. Until that secret exists, uninstall the old version before installing a new one.
+The app is always signed with the key in `keystore/`, so each new version installs over the old one and your recordings stay. Keep that file: an APK signed with any other key won't update the app.
+
+Reinstalled the app? On Recordings, tap **Bring back my recordings** to restore takes from Music › Karaoke.
 
 ## Build it yourself
 

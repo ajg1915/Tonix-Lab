@@ -32,14 +32,6 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" | tail -3
 
-      # Optional: a fixed signing key, so new versions install over the old one.
-      # Add a repository secret named KARAOKE_KEYSTORE (base64 of a debug keystore) to turn it on.
-      - name: Use the saved signing key
-        env:
-          KS: ${{ secrets.KARAOKE_KEYSTORE }}
-        if: env.KS != ''
-        run: mkdir -p ~/.android && echo "$KS" | base64 -d > ~/.android/debug.keystore
-
       - name: Build debug APK
         working-directory: karaoke
         run: gradle :app:assembleDebug --no-daemon --stacktrace

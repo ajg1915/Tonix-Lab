@@ -168,6 +168,56 @@ class Store(private val ctx: Context) {
         }
     }
 
+    /**
+     * Finds recordings in Music › Karaoke (for example from before a reinstall) that are
+     * missing from the list, and brings them back. Returns how many were restored.
+     */
+    fun restoreFromMusic(): Int {
+        val have = recordings().map { it.id }.toMutableSet()
+        val col = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val proj = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME)
+        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf(Environment.DIRECTORY_MUSIC + "/Karaoke%")
+        val stampRe = Regex("(\\d{8}_\\d{6})")
+        var count = 0
+        ctx.contentResolver.query(col, proj, sel, args, null)?.use { c ->
+            while (c.moveToNext()) {
+                val idCol = c.getLong(0)
+                val display = c.getString(1) ?: continue
+                if (!display.endsWith(".wav", true)) continue
+                val stamp = stampRe.findAll(display).lastOrNull()?.value ?: continue
+                val id = "rec_$stamp"
+                if (id in have) continue
+                val song = display.substringBeforeLast(" - ", "Recording").replace('_', ' ').trim().ifBlank { "Recording" }
+                val uri = android.content.ContentUris.withAppendedId(col, idCol)
+                val mix = File(recDir, "${id}_mix.wav")
+                try {
+                    ctx.contentResolver.openInputStream(uri)?.use { inp -> mix.outputStream().use { inp.copyTo(it) } } ?: continue
+                    val seconds = wavSeconds(mix)
+                    val o = JSONObject().put("song", song).put("effect", "").put("seconds", seconds).put("mediaUri", uri.toString())
+                    File(recDir, "$id.json").writeText(o.toString())
+                    have.add(id)
+                    count++
+                } catch (e: Exception) {
+                    mix.delete()
+                }
+            }
+        }
+        return count
+    }
+
+    private fun wavSeconds(f: File): Int = try {
+        java.io.RandomAccessFile(f, "r").use { r ->
+            val h = ByteArray(44)
+            r.readFully(h)
+            val b = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val byteRate = b.getInt(28)
+            if (byteRate > 0) ((f.length() - 44) / byteRate).toInt() else 0
+        }
+    } catch (e: Exception) {
+        0
+    }
+
     private fun publish(f: File, name: String): Uri? = try {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)

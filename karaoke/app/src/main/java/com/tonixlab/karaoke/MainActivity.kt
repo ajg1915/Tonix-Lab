@@ -179,6 +179,10 @@ class MainActivity : Activity(), Engine.Listener {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_MIC && screen == 1) ensureEngine()
+        if (requestCode == REQ_RESTORE) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) restoreRecs()
+            else toast("Allow access to music files to bring back your recordings.")
+        }
     }
 
     // ================================================================ navigation
@@ -800,14 +804,15 @@ class MainActivity : Activity(), Engine.Listener {
 
     private fun buildRecs(): View {
         recList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        return scroll(column(title("Recordings"), sub("Your karaoke takes. Also saved in Music › Karaoke."), recList))
+        val restore = btn("Bring back my recordings") { restoreRecs() }
+        return scroll(column(title("Recordings"), sub("Your karaoke takes. Also saved in Music › Karaoke."), restore, recList))
     }
 
     private fun renderRecs() {
         recList.removeAllViews()
         val list = store.recordings()
         if (list.isEmpty()) {
-            recList.addView(sub("No recordings yet. Pick a song and tap Record."), lp(12))
+            recList.addView(sub("No recordings yet. Pick a song and tap Record.\n\nReinstalled the app? Tap Bring back my recordings to restore your takes from Music › Karaoke."), lp(12))
             return
         }
         for (r in list) {
@@ -864,6 +869,30 @@ class MainActivity : Activity(), Engine.Listener {
         }
         player = null
         playingId = null
+    }
+
+    private fun restoreRecs() {
+        val perm = if (android.os.Build.VERSION.SDK_INT >= 33) "android.permission.READ_MEDIA_AUDIO" else Manifest.permission.READ_EXTERNAL_STORAGE
+        if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(perm), REQ_RESTORE)
+            return
+        }
+        toast("Looking in Music › Karaoke…")
+        thread(name = "karaoke-restore") {
+            val msg = try {
+                when (val n = store.restoreFromMusic()) {
+                    0 -> "Everything in Music › Karaoke is already in your list."
+                    1 -> "Brought back 1 recording."
+                    else -> "Brought back $n recordings."
+                }
+            } catch (e: Exception) {
+                "Could not read Music › Karaoke: ${e.message ?: "unknown error"}"
+            }
+            ui.post {
+                renderRecs()
+                AlertDialog.Builder(this).setMessage(msg).setPositiveButton("OK", null).show()
+            }
+        }
     }
 
     private fun downloadRec(r: Store.Recording) {
@@ -1020,5 +1049,6 @@ class MainActivity : Activity(), Engine.Listener {
         private const val REQ_MIC = 1
         private const val REQ_SONGS = 2
         private const val REQ_LYRICS = 3
+        private const val REQ_RESTORE = 4
     }
 }

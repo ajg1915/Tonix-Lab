@@ -11,8 +11,8 @@ android {
         applicationId = "com.tonixlab.karaoke"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     compileOptions {
@@ -22,9 +22,22 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    // One permanent key, so every new build installs over the old one (no uninstalling).
+    signingConfigs {
+        create("karaoke") {
+            storeFile = file("../keystore/karaoke.keystore")
+            storePassword = "karaoke"
+            keyAlias = "karaoke"
+            keyPassword = "karaoke"
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("karaoke")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("karaoke")
         }
     }
 }
