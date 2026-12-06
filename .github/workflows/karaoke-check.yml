@@ -16,4 +16,7 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" | tail -3
       - working-directory: karaoke-check
-        run: gradle :app:assembleDebug --no-daemon 2>&1 | tee build.log | grep -E "^e: |warning:.*\.kt|BUILD" || true; grep -q "BUILD SUCCESSFUL" build.log
+        run: |
+          gradle :app:assembleDebug --no-daemon > build.log 2>&1 || true
+          grep -E "^e: |BUILD" build.log || tail -40 build.log
+          grep -q "BUILD SUCCESSFUL" build.log
