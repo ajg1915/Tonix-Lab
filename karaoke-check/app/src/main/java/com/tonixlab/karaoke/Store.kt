@@ -1,0 +1,199 @@
+package com.tonixlab.karaoke
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.UUID
+
+/** Your song library and your recordings, kept on the phone. */
+class Store(private val ctx: Context) {
+
+    class Song(val id: String, val uri: Uri, var name: String, var lyrics: String)
+
+    class Recording(
+        val id: String,
+        val mix: File,
+        val vocal: File,
+        val song: String,
+        val effect: String,
+        val mediaUri: Uri?,
+        val seconds: Int
+    ) {
+        val label: String
+            get() = try {
+                val d = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(id.removePrefix("rec_"))
+                if (d != null) SimpleDateFormat("MMM d, h:mm a", Locale.US).format(d) else id
+            } catch (e: Exception) {
+                id
+            }
+    }
+
+    val recDir: File
+        get() = File(ctx.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "Recordings").apply { mkdirs() }
+
+    private val songsFile: File get() = File(ctx.filesDir, "songs.json")
+
+    // ---------------------------------------------------------------- songs
+
+    fun songs(): MutableList<Song> {
+        val out = mutableListOf<Song>()
+        try {
+            val arr = JSONArray(songsFile.readText())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(Song(o.getString("id"), Uri.parse(o.getString("uri")), o.optString("name", "Song"), o.optString("lyrics", "")))
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    fun saveSongs(list: List<Song>) {
+        val arr = JSONArray()
+        for (s in list) {
+            arr.put(JSONObject().put("id", s.id).put("uri", s.uri.toString()).put("name", s.name).put("lyrics", s.lyrics))
+        }
+        try {
+            songsFile.writeText(arr.toString())
+        } catch (e: Exception) {
+        }
+    }
+
+    fun addSong(uri: Uri): Song {
+        val list = songs()
+        list.firstOrNull { it.uri == uri }?.let { return it }
+        val name = TrackDecoder.displayName(ctx, uri).substringBeforeLast('.')
+        val s = Song(UUID.randomUUID().toString(), uri, name, "")
+        list.add(s)
+        list.sortBy { it.name.lowercase() }
+        saveSongs(list)
+        return s
+    }
+
+    fun updateSong(s: Song) {
+        val list = songs()
+        val i = list.indexOfFirst { it.id == s.id }
+        if (i >= 0) list[i] = s
+        saveSongs(list)
+    }
+
+    fun removeSong(id: String) = saveSongs(songs().filter { it.id != id })
+
+    // ---------------------------------------------------------------- recordings
+
+    fun recordings(): List<Recording> {
+        val out = mutableListOf<Recording>()
+        val infos = recDir.listFiles { f -> f.name.startsWith("rec_") && f.name.endsWith(".json") } ?: return out
+        for (f in infos) {
+            try {
+                val o = JSONObject(f.readText())
+                val id = f.name.removeSuffix(".json")
+                val mix = File(recDir, "${id}_mix.wav")
+                if (!mix.exists()) continue
+                out.add(
+                    Recording(
+                        id, mix, File(recDir, "${id}_vocal.wav"),
+                        o.optString("song", "Recording"), o.optString("effect", ""),
+                        o.optString("mediaUri", "").takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
+                        o.optInt("seconds", 0)
+                    )
+                )
+            } catch (e: Exception) {
+            }
+        }
+        out.sortByDescending { it.id }
+        return out
+    }
+
+    /** Saves a finished mix's details and puts a copy in Music › Karaoke so any app can open it. */
+    fun saveRecording(id: String, mix: File, song: String, effect: String, seconds: Int): Recording {
+        val nice = "${song.take(40)} - ${id.removePrefix("rec_")}.wav".replace(Regex("[^A-Za-z0-9 ._()-]"), "_")
+        val media = publish(mix, nice)
+        val o = JSONObject().put("song", song).put("effect", effect).put("seconds", seconds)
+        if (media != null) o.put("mediaUri", media.toString())
+        File(recDir, "$id.json").writeText(o.toString())
+        return Recording(id, mix, File(recDir, "${id}_vocal.wav"), song, effect, media, seconds)
+    }
+
+    fun deleteRecording(r: Recording) {
+        r.mediaUri?.let {
+            try {
+                ctx.contentResolver.delete(it, null, null)
+            } catch (e: Exception) {
+            }
+        }
+        r.mix.delete()
+        r.vocal.delete()
+        File(recDir, "${r.id}.json").delete()
+    }
+
+    private fun publish(f: File, name: String): Uri? = try {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "audio/wav")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/Karaoke")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val col = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = ctx.contentResolver.insert(col, values)
+        if (uri != null) {
+            ctx.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            ctx.contentResolver.update(uri, values, null, null)
+        }
+        uri
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** Lyrics: LRC files ("[01:23.45] line") scroll in time; plain text scrolls with the song. */
+class Lyrics(text: String) {
+    class Line(val ms: Long, val text: String)
+
+    val lines: List<Line>
+    val timed: Boolean
+
+    init {
+        val tag = Regex("\\[(\\d{1,2}):(\\d{1,2})(?:[.:](\\d{1,3}))?]")
+        val timedLines = mutableListOf<Line>()
+        val plain = mutableListOf<Line>()
+        for (raw in text.replace("\r", "").split('\n')) {
+            val tags = tag.findAll(raw).toList()
+            val body = raw.replace(tag, "").trim()
+            if (tags.isNotEmpty()) {
+                for (t in tags) {
+                    val m = t.groupValues[1].toLong()
+                    val s = t.groupValues[2].toLong()
+                    val f = t.groupValues[3]
+                    val frac = if (f.isEmpty()) 0L else (f.padEnd(3, '0').take(3)).toLong()
+                    timedLines.add(Line(m * 60000 + s * 1000 + frac, body))
+                }
+            } else if (!Regex("^\\[[a-zA-Z]+:.*]$").matches(raw.trim())) {
+                plain.add(Line(-1, raw.trim()))
+            }
+        }
+        timed = timedLines.isNotEmpty()
+        lines = if (timed) timedLines.sortedBy { it.ms } else plain.dropWhile { it.text.isEmpty() }.dropLastWhile { it.text.isEmpty() }
+    }
+
+    /** Index of the line to highlight at this point of the song. */
+    fun current(posMs: Long, durMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        if (timed) {
+            var idx = -1
+            for (i in lines.indices) if (lines[i].ms <= posMs) idx = i else break
+            return idx
+        }
+        if (durMs <= 0) return 0
+        return ((posMs.toDouble() / durMs) * lines.size).toInt().coerceIn(0, lines.size - 1)
+    }
+}
