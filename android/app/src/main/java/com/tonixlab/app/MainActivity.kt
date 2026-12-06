@@ -22,7 +22,17 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.webkit.PermissionRequest
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.CompoundButton
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -69,6 +79,18 @@ class MainActivity : Activity(), Engine.Listener {
     private var engine: Engine? = null
     private var song: TrackDecoder.Song? = null
     private var saving = false
+    private var trackUri: Uri? = null
+    private lateinit var bridge: StudioBridge
+    private lateinit var recordView: View
+    private var web: WebView? = null
+    private var webLoaded = false
+    private var pendingOpen: String? = null
+    private var lastTakeId: String? = null
+    private lateinit var editBtn: Button
+    private lateinit var tabRec: Button
+    private lateinit var tabStudio: Button
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingWebPerm: PermissionRequest? = null
     private val ui = Handler(Looper.getMainLooper())
 
     private val prefs by lazy { getSharedPreferences("tonix", MODE_PRIVATE) }
@@ -100,6 +122,8 @@ class MainActivity : Activity(), Engine.Listener {
         window.statusBarColor = ink
         window.navigationBarColor = ink
         am = getSystemService(AUDIO_SERVICE) as AudioManager
+        bridge = StudioBridge(this)
+        trackUri = prefs.getString("trackUri", null)?.let { Uri.parse(it) }
 
         inSpin = Spinner(this).apply { background = roundRect(panel2, lineHi, 8) }
         outSpin = Spinner(this).apply { background = roundRect(panel2, lineHi, 8) }
@@ -124,6 +148,7 @@ class MainActivity : Activity(), Engine.Listener {
 
         startBtn = btn("Start monitor") { toggleMonitor() }
         recBtn = btn("Record with track") { toggleRecord() }.apply { isEnabled = false }
+        editBtn = btn("Add effects in Studio") { openInStudio(lastTakeId) }.apply { isEnabled = false }
         selfSwitch = Switch(this).apply {
             text = "Hear myself"
             textSize = 15f
@@ -197,14 +222,33 @@ class MainActivity : Activity(), Engine.Listener {
                 startBtn, recBtn, selfSwitch,
                 label("My voice level"), selfVol,
                 label("Align"), alignBar, alignText,
-                routeText, statusText
+                routeText, statusText, editBtn
             ), lp(14)
         )
 
-        setContentView(ScrollView(this).apply {
+        recordView = ScrollView(this).apply {
             setBackgroundColor(ink)
             addView(root)
+        }
+        val content = FrameLayout(this).apply { setBackgroundColor(ink) }
+        content.addView(recordView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        tabRec = btn("Record") { showRecord() }
+        tabStudio = btn("Studio") { showStudio() }
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(panelFill)
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+            addView(tabRec, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(5) })
+            addView(tabStudio, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(5) })
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ink)
+            addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(tabs, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         })
+        studioHost = content
+        markTab(false)
 
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
@@ -215,6 +259,8 @@ class MainActivity : Activity(), Engine.Listener {
     }
 
     override fun onDestroy() {
+        web?.destroy()
+        web = null
         ui.removeCallbacks(ticker)
         am.unregisterAudioDeviceCallback(devCallback)
         engine?.stop()
@@ -237,8 +283,19 @@ class MainActivity : Activity(), Engine.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE) {
+            fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            fileCallback = null
+            return
+        }
         val uri: Uri = data?.data ?: return
         if (requestCode != REQ_TRACK || resultCode != RESULT_OK) return
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: Exception) {
+        }
+        trackUri = uri
+        prefs.edit().putString("trackUri", uri.toString()).apply()
         val wasRunning = engine != null
         stopEngine()
         loadBtn.isEnabled = false
@@ -384,11 +441,17 @@ class MainActivity : Activity(), Engine.Listener {
             val take = try { e.stopTake() } catch (ex: Exception) { null }
             val names = mutableListOf<String>()
             if (take != null) {
+                bridge.writeTakeInfo(take.vocal, if (song != null) trackUri else null, song?.name)
                 publish(take.vocal)?.let { names.add(it) }
                 take.mix?.let { m -> publish(m)?.let { names.add(it) } }
             }
             ui.post {
                 saving = false
+                if (take != null) {
+                    lastTakeId = take.vocal.name.removeSuffix("_vocal.wav")
+                    editBtn.isEnabled = true
+                    if (webLoaded) web?.evaluateJavascript("window.tonixAppRefresh&&tonixAppRefresh()", null)
+                }
                 recBtn.text = "RECORD WITH TRACK"
                 applyBtn(recBtn, false)
                 updateButtons()
@@ -438,6 +501,154 @@ class MainActivity : Activity(), Engine.Listener {
             ms > 0 -> "Auto + $ms ms earlier"
             else -> "Auto ${ms} ms (later)"
         }
+    }
+
+    // ------------------------------------------------------------ studio (the website Studio inside the app)
+
+    private lateinit var studioHost: FrameLayout
+
+    private fun markTab(studio: Boolean) {
+        applyBtn(tabRec, !studio)
+        applyBtn(tabStudio, studio)
+    }
+
+    private fun showRecord() {
+        web?.let {
+            it.evaluateJavascript("window.tonixAppPause&&tonixAppPause()", null)
+            it.visibility = View.GONE
+        }
+        recordView.visibility = View.VISIBLE
+        markTab(false)
+    }
+
+    private fun showStudio() {
+        // One audio path at a time: the Record tab's engine lets go of the mic and buds.
+        if (engine?.recording == true) {
+            setStatus("Stop recording before opening the Studio.", false)
+            return
+        }
+        stopEngine()
+        val w = web ?: makeWeb()
+        recordView.visibility = View.GONE
+        w.visibility = View.VISIBLE
+        markTab(true)
+        if (webLoaded) w.evaluateJavascript("window.tonixAppRefresh&&tonixAppRefresh()", null)
+    }
+
+    private fun openInStudio(id: String?) {
+        if (id == null) return
+        pendingOpen = id
+        showStudio()
+        if (webLoaded) runPendingOpen()
+    }
+
+    private fun runPendingOpen() {
+        val id = pendingOpen ?: return
+        pendingOpen = null
+        val safe = id.replace(Regex("[^A-Za-z0-9_]"), "")
+        web?.evaluateJavascript("window.tonixAppOpenTake&&tonixAppOpenTake('$safe')", null)
+    }
+
+    private fun makeWeb(): WebView {
+        val w = WebView(this)
+        w.setBackgroundColor(ink)
+        w.settings.javaScriptEnabled = true
+        w.settings.domStorageEnabled = true
+        w.settings.mediaPlaybackRequiresUserGesture = false
+        w.addJavascriptInterface(bridge, "TonixApp")
+        w.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                bridge.intercept(request.url.toString())
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val u = request.url
+                if (u.host == "ajg1915.github.io") return false
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, u))
+                } catch (e: Exception) {
+                }
+                return true
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                webLoaded = true
+                runPendingOpen()
+            }
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView,
+                callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(params.createIntent(), REQ_FILE)
+                    true
+                } catch (e: Exception) {
+                    fileCallback = null
+                    false
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                ui.post { handleWebPermission(request) }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 24) {
+            try {
+                ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+                    override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                        bridge.intercept(request.url.toString())
+                })
+            } catch (e: Exception) {
+            }
+        }
+        studioHost.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        web = w
+        webLoaded = false
+        w.loadUrl(STUDIO_URL)
+        return w
+    }
+
+    private fun neededPerms(req: PermissionRequest): List<String> {
+        val out = mutableListOf<String>()
+        if (req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) out.add(Manifest.permission.RECORD_AUDIO)
+        if (req.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) out.add(Manifest.permission.CAMERA)
+        return out
+    }
+
+    private fun handleWebPermission(req: PermissionRequest) {
+        val missing = neededPerms(req).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            req.grant(req.resources)
+        } else {
+            pendingWebPerm?.deny()
+            pendingWebPerm = req
+            requestPermissions(missing.toTypedArray(), REQ_WEB_PERM)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_WEB_PERM) return
+        val req = pendingWebPerm ?: return
+        pendingWebPerm = null
+        val ok = neededPerms(req).all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        if (ok) req.grant(req.resources) else req.deny()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val w = web
+        if (w != null && w.visibility == View.VISIBLE) {
+            if (w.canGoBack()) w.goBack() else showRecord()
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
     }
 
     // ------------------------------------------------------------ devices
@@ -620,5 +831,8 @@ class MainActivity : Activity(), Engine.Listener {
 
     companion object {
         private const val REQ_TRACK = 7
+        private const val REQ_FILE = 8
+        private const val REQ_WEB_PERM = 9
+        private const val STUDIO_URL = "https://ajg1915.github.io/Tonix-Lab/studio.html"
     }
 }

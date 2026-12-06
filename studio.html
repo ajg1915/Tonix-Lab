@@ -298,6 +298,11 @@ input[type=range]::-moz-range-thumb{width:10px;height:10px;border-radius:50%;bac
         <div id="fileBox" hidden>
           <div class="file-row"><label class="btn sm file-btn">Load vocal file<input type="file" id="fileIn" accept="audio/*" class="sr"></label><span class="fname" id="fileName">No file loaded</span></div>
           <div class="player"><button class="btn sm" id="filePlay" disabled>Play</button><input type="range" id="fileSeek" min="0" max="1000" value="0" aria-label="File position" disabled><span class="tm" id="fileTime">0:00 / 0:00</span></div>
+          <div id="appTakes" hidden>
+            <div class="sub-h">Phone takes</div>
+            <div id="appTakeList"></div>
+            <p class="note">Recorded in the app's Record tab with your Type-C mic. Open one, pick a preset, then press Record to print it with effects and the track.</p>
+          </div>
         </div>
         <p class="note" id="srcNote" role="status"></p>
       </div>
@@ -795,7 +800,7 @@ let filePlayer=null,backing=null;
 /* ---------- microphone ---------- */
 const mic={stream:null,src:null};
 const ui={};
-['stLed','stText','bypass','power','powerTxt','scope','mIn','mOut','mGr','vIn','vOut','vGr','modeMic','modeFile','micBox','fileBox','devSel','outSel','outNote','outField','fileIn','fileName','filePlay','fileSeek','fileTime','srcNote','rec','timer','recState','monRow','micNow','thDark','thSys','thLight','wmPod','wmMus','wmNote','splitRow','splitOff','splitL','splitR','noiseOff','noiseStd','noiseMax','monitor','lastPlay','camPanel','install','installNote','camState','camVid','camOff','camToggle','camFlip','camStage','camSel','camSave','camMirror','camNote','stage','stageVid','stagePreset','stageTimer','stageMeter','stageRec','stageExit','watch','watchVid','watchTitle','watchClose','backIn','backName','backPlay','backSeek','backTime','backVol','backVolV','backOff','backOffV','backPrint','pads','chips','saveForm','presetName','presetState','rack','takes','takesEmpty'].forEach(id=>ui[id]=document.getElementById(id));
+['stLed','stText','bypass','power','powerTxt','scope','mIn','mOut','mGr','vIn','vOut','vGr','modeMic','modeFile','micBox','fileBox','devSel','outSel','outNote','outField','fileIn','fileName','filePlay','fileSeek','fileTime','srcNote','rec','timer','recState','monRow','micNow','thDark','thSys','thLight','wmPod','wmMus','wmNote','splitRow','splitOff','splitL','splitR','noiseOff','noiseStd','noiseMax','monitor','lastPlay','camPanel','install','installNote','camState','camVid','camOff','camToggle','camFlip','camStage','camSel','camSave','camMirror','camNote','stage','stageVid','stagePreset','stageTimer','stageMeter','stageRec','stageExit','watch','watchVid','watchTitle','watchClose','backIn','backName','backPlay','backSeek','backTime','backVol','backVolV','backOff','backOffV','backPrint','pads','chips','saveForm','presetName','presetState','rack','takes','takesEmpty','appTakes','appTakeList'].forEach(id=>ui[id]=document.getElementById(id));
 
 function setNote(text,kind){ui.srcNote.textContent=text||'';ui.srcNote.className='note'+(kind?' '+kind:'');}
 function micError(e){
@@ -1106,8 +1111,7 @@ ui.monitor.addEventListener('click',()=>{monitorOn=!monitorOn;ui.monitor.setAttr
 
 /* ---------- file + backing UI ---------- */
 function wirePlayer(pl,o){
-  o.load.addEventListener('change',async()=>{
-    const f=o.load.files&&o.load.files[0];if(!f)return;
+  o.loadFile=async f=>{
     try{
       o.name.textContent='Decoding…';
       await pl.load(f);
@@ -1115,7 +1119,12 @@ function wirePlayer(pl,o){
       o.play.disabled=false;o.seek.disabled=false;
       o.seek.value=0;o.time.textContent='0:00 / '+fmtT(pl.buffer.duration);
       o.play.textContent='Play';
-    }catch(e){o.name.textContent='Could not read that file';toast('That file could not be decoded. Try a WAV, MP3, M4A or OGG.');}
+      return true;
+    }catch(e){o.name.textContent='Could not read that file';toast('That file could not be decoded. Try a WAV, MP3, M4A or OGG.');return false;}
+  };
+  o.load.addEventListener('change',async()=>{
+    const f=o.load.files&&o.load.files[0];if(!f)return;
+    await o.loadFile(f);
     o.load.value='';
   });
   o.play.addEventListener('click',async()=>{
@@ -1391,6 +1400,7 @@ function wavFromBuffer(buf){
   return new Blob([ab],{type:'audio/wav'});
 }
 async function saveBlob(blob,filename){
+  if(APP)return appSave(blob,filename);
   if(IN_ARTIFACT){
     try{
       const dl=await window.claude.use('downloads');
@@ -1709,6 +1719,66 @@ function frame(now){
   requestAnimationFrame(frame);
 }
 
+/* ---------- Tonix Lab Android app ---------- */
+// Inside the phone app, window.TonixApp is the app. Takes recorded natively (Type-C mic + wireless buds)
+// are served same-origin under __app/ so they open here for effects, and saving goes to the phone's Music folder.
+const APP=(window.TonixApp&&typeof window.TonixApp.takes==='function')?window.TonixApp:null;
+function appList(){try{return JSON.parse(APP.takes())||[];}catch(e){return [];}}
+async function appFetch(path,name){
+  const r=await fetch(path,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);
+  const b=await r.blob();return new File([b],name,{type:b.type||'audio/wav'});
+}
+async function appOpenTake(id){
+  if(!APP)return;
+  const t=appList().find(x=>x.id===id);
+  if(!t){toast('That phone take was not found.');return;}
+  if(R.active)stopRecording();
+  setMode('file');
+  try{if(!(await fileUI.loadFile(await appFetch('__app/take/'+encodeURIComponent(t.vocal),t.vocal))))return;}
+  catch(e){toast('Could not open the vocal.');return;}
+  if(t.track){
+    try{
+      await backUI.loadFile(await appFetch('__app/track/'+encodeURIComponent(t.id),t.trackName||'Track'));
+      ui.backOff.value=0;ui.backOff.dispatchEvent(new Event('input'));
+      ui.backPrint.checked=true;ui.backPrint.dispatchEvent(new Event('change'));
+    }catch(e){toast('The vocal opened, but the track could not be loaded.');}
+  }
+  toast('Take opened. Pick a preset, then press Record to print it with effects.');
+  ui.fileBox.scrollIntoView({behavior:'smooth',block:'center'});
+}
+function appRenderTakes(){
+  if(!APP)return;
+  const list=appList();
+  ui.appTakes.hidden=false;ui.appTakeList.textContent='';
+  if(!list.length){ui.appTakeList.appendChild(el('p','note','No phone takes yet. Record one in the Record tab.'));return;}
+  list.slice(0,30).forEach(t=>{
+    const row=el('div','file-row');
+    const b=el('button','btn sm','Open');b.addEventListener('click',()=>appOpenTake(t.id));
+    const nm=el('span','fname',(t.label||t.id)+(t.trackName?' \u00b7 '+t.trackName:''));nm.title=nm.textContent;
+    row.append(b,nm);ui.appTakeList.appendChild(row);
+  });
+}
+async function appSave(blob,filename){
+  try{
+    const tok=APP.saveBegin(filename,blob.type||'application/octet-stream');
+    if(!tok){toast('Could not save '+filename);return;}
+    const u8=new Uint8Array(await blob.arrayBuffer()),CH=393216;
+    for(let o=0;o<u8.length;o+=CH){
+      const part=u8.subarray(o,Math.min(o+CH,u8.length));let s='';
+      for(let i=0;i<part.length;i+=8192)s+=String.fromCharCode.apply(null,part.subarray(i,i+8192));
+      if(!APP.saveChunk(tok,btoa(s)))throw new Error('chunk');
+      await new Promise(r=>setTimeout(r,0));
+    }
+    const where=APP.saveEnd(tok);
+    toast(where?'Saved to '+where:'Could not save '+filename);
+  }catch(e){toast('Could not save '+filename);}
+}
+if(APP){
+  window.tonixAppOpenTake=appOpenTake;
+  window.tonixAppRefresh=appRenderTakes;
+  window.tonixAppPause=()=>{if(R.active)stopRecording();if(filePlayer)filePlayer.pause();if(backing)backing.pause();try{if(ctx)ctx.suspend();}catch(e){}};
+}
+
 /* ---------- init ---------- */
 function init(){
   buildPads();buildRack();
@@ -1732,6 +1802,7 @@ function init(){
     if(!ctx.createScriptProcessor){ui.rec.disabled=true;toast('This browser cannot record from a web page.');}
     ui.camSave.checked=false;ui.camSave.disabled=true;
   }
+  if(APP){appRenderTakes();if(mode==='mic')setNote('In the app, record in the Record tab (Type-C mic + wireless buds), then open the take here under Audio file.','warn');}
   fitAll();
   if(window.ResizeObserver){const ro=new ResizeObserver(()=>fitAll());[ui.scope,ui.mIn,ui.mOut,ui.mGr].forEach(c=>ro.observe(c));}
   else window.addEventListener('resize',fitAll);

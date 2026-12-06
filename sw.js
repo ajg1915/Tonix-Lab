@@ -1,4 +1,4 @@
-const V = 'tonix-v32';
+const V = 'tonix-v33';
 const CORE = ['./', 'index.html', 'studio.html', 'app.css', 'app.js', 'vdo.js', 'player.js', 'vocal.html', 'separate.js', 'server.js', 'qr.js', 'watch.html', 'watch.js', 'embed.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -20,6 +20,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (u.origin !== location.origin) return;
+  if (u.pathname.includes('/__app/')) return; // served by the Android app
   if (r.mode === 'navigate') {
     // Network first. Each page is cached under its own URL so studio.html and the hub never overwrite each other.
     e.respondWith(fetch(r, { cache: 'no-cache' }).then(res => {
