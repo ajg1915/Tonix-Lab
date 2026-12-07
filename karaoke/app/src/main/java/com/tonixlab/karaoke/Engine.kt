@@ -41,7 +41,8 @@ class Engine(
         fun onSongEnded()
     }
 
-    class Take(val vocal: File, val startSong: Int, val frames: Long)
+    /** [zeroNanos] is when the take's first sample happened, on the System.nanoTime clock (for lining up video). */
+    class Take(val vocal: File, val startSong: Int, val frames: Long, val zeroNanos: Long)
 
     val rate: Int = song?.rate ?: 48000
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -85,6 +86,7 @@ class Engine(
     private var recStartSong = 0
     private var micDelta = 0L
     private var deltaReady = false
+    @Volatile private var takeZero = 0L
     @Volatile var lastLatencyMs = -1
         private set
 
@@ -280,6 +282,7 @@ class Engine(
                 } else {
                     (heardWritten - anchorWritten) - firstFrame - alignMs.toLong() * rate / 1000
                 }
+                takeZero = capNanos - (firstFrame + micDelta) * 1_000_000_000L / rate
                 deltaReady = true
             }
 
@@ -317,6 +320,7 @@ class Engine(
             file = raf
             vocalFile = f
             dataBytes = 0L
+            takeZero = 0L
             recStartSong = anchorSong
             recording = true
         }
@@ -336,7 +340,7 @@ class Engine(
             raf.close()
             file = null
             val vf = vocalFile ?: return null
-            return Take(vf, recStartSong, dataBytes / 2)
+            return Take(vf, recStartSong, dataBytes / 2, takeZero)
         }
     }
 

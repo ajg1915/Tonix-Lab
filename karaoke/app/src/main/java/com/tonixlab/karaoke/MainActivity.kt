@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
@@ -33,6 +34,7 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import kotlin.concurrent.thread
 
 class MainActivity : Activity(), Engine.Listener {
@@ -88,6 +90,13 @@ class MainActivity : Activity(), Engine.Listener {
     private lateinit var alignBar: SeekBar
     private lateinit var alignText: TextView
     private lateinit var statusText: TextView
+    private lateinit var camView: TextureView
+    private lateinit var camBox: FrameLayout
+    private lateinit var camBtn: Button
+    private var cam: Cam? = null
+    private var camOn = true
+    private var starting = false
+    private var asking = false
     private var lyricViews: List<TextView> = emptyList()
     private var lyrics: Lyrics? = null
     private var lastLyric = -2
@@ -155,9 +164,8 @@ class MainActivity : Activity(), Engine.Listener {
             addView(tabs)
         })
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
-        }
+        missingPerms().takeIf { it.isNotEmpty() }?.let { asking = true; requestPermissions(it, REQ_MIC) }
+        thread(name = "karaoke-clean") { try { store.cleanCameraLeftovers() } catch (e: Exception) { } }
         refreshDevices()
         am.registerAudioDeviceCallback(devCallback, ui)
         renderSongs()
@@ -171,14 +179,37 @@ class MainActivity : Activity(), Engine.Listener {
         ui.removeCallbacks(ticker)
         am.unregisterAudioDeviceCallback(devCallback)
         stopPlayer()
+        cam?.shutdown()
+        cam = null
         engine?.stop()
         engine = null
         super.onDestroy()
     }
 
+    override fun onPause() {
+        super.onPause()
+        if (engine?.recording != true && !saving && !starting) cam?.close()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (screen == 1) openCamera()
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_MIC && screen == 1) ensureEngine()
+        if (requestCode == REQ_MIC || requestCode == REQ_CAM) {
+            asking = false
+            val ci = permissions.indexOf(Manifest.permission.CAMERA)
+            if (ci >= 0 && grantResults.size == permissions.size && grantResults[ci] != PackageManager.PERMISSION_GRANTED) {
+                setCam(false)
+                toast("Camera is off. Tap Camera to turn it on and allow it.")
+            }
+            if (screen == 1) {
+                if (requestCode == REQ_MIC && granted(Manifest.permission.RECORD_AUDIO)) ensureEngine()
+                if (camOn && granted(Manifest.permission.CAMERA)) cam?.open()
+            }
+        }
         if (requestCode == REQ_RESTORE) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) restoreRecs()
             else toast("Allow access to music files to bring back your recordings.")
@@ -188,7 +219,7 @@ class MainActivity : Activity(), Engine.Listener {
     // ================================================================ navigation
 
     private fun show(i: Int) {
-        if (engine?.recording == true || saving) {
+        if (engine?.recording == true || saving || starting) {
             toast("Finish the recording first.")
             return
         }
@@ -200,6 +231,7 @@ class MainActivity : Activity(), Engine.Listener {
         styleBtn(tabSing, i == 1)
         styleBtn(tabRecs, i == 2)
         if (i != 2) stopPlayer()
+        if (i != 1) cam?.close()
         when (i) {
             0 -> { stopEngine(); renderSongs() }
             1 -> openSing()
@@ -388,6 +420,22 @@ class MainActivity : Activity(), Engine.Listener {
             addView(lyricBox)
         }
 
+        camView = TextureView(this)
+        camBox = FrameLayout(this).apply {
+            background = round(Color.BLACK, lineHi, 10)
+            clipToOutline = true
+            addView(camView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        cam = Cam(this, camView) { msg -> ui.post { setStatus(msg, false) } }
+        val lyricArea = FrameLayout(this).apply {
+            addView(lyricScroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(camBox, FrameLayout.LayoutParams(dp(108), dp(192), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(8); rightMargin = dp(8)
+            })
+        }
+        camOn = prefs.getBoolean("camera", true)
+        camBtn = btn("Camera") { toggleCam() }
+
         timeText = TextView(this).apply {
             textSize = 13f
             setTextColor(mute)
@@ -457,7 +505,8 @@ class MainActivity : Activity(), Engine.Listener {
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(playBtn, weighted())
-            addView(recBtn, weighted(1.4f))
+            addView(camBtn, weighted())
+            addView(recBtn, weighted(1.3f))
         }
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -481,9 +530,49 @@ class MainActivity : Activity(), Engine.Listener {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(32), dp(16), dp(8))
             addView(top)
-            addView(lyricScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
+            addView(lyricArea, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
             addView(bottom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        }.also { applyCamUi() }
+    }
+
+    // ================================================================ camera
+
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    private fun missingPerms(): Array<String> = listOfNotNull(
+        Manifest.permission.RECORD_AUDIO.takeIf { !granted(it) },
+        Manifest.permission.CAMERA.takeIf { camOn && !granted(it) }
+    ).toTypedArray()
+
+    private fun applyCamUi() {
+        camBox.visibility = if (camOn) View.VISIBLE else View.GONE
+        lyricBox.setPadding(dp(4), dp(120), if (camOn) dp(120) else dp(4), dp(200))
+        camBtn.text = if (camOn) "CAMERA ON" else "CAMERA OFF"
+        styleBtn(camBtn, camOn)
+    }
+
+    private fun setCam(on: Boolean) {
+        camOn = on
+        prefs.edit().putBoolean("camera", on).apply()
+        applyCamUi()
+        if (on) openCamera() else cam?.close()
+    }
+
+    private fun toggleCam() {
+        if (engine?.recording == true || saving || starting) return
+        setCam(!camOn)
+    }
+
+    private fun openCamera() {
+        if (!camOn || screen != 1) return
+        if (!granted(Manifest.permission.CAMERA)) {
+            if (!asking) {
+                asking = true
+                requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAM)
+            }
+            return
         }
+        cam?.open()
     }
 
     private fun singSong(s: Store.Song) {
@@ -493,6 +582,7 @@ class MainActivity : Activity(), Engine.Listener {
     }
 
     private fun openSing() {
+        openCamera()
         val s = current
         if (s == null) {
             singTitle.text = "Pick a song"
@@ -608,16 +698,41 @@ class MainActivity : Activity(), Engine.Listener {
 
     private fun toggleRecord() {
         val e = engine ?: return
-        if (saving) return
+        if (saving || starting) return
         if (e.recording) {
             finishTake()
-        } else {
-            e.startTake()
-            styleRec(true)
-            seek.isEnabled = false
-            playBtn.isEnabled = false
-            setStatus("Recording. Sing it!", true)
+            return
         }
+        val c = cam
+        if (camOn && c != null && c.ready) {
+            starting = true
+            recBtn.isEnabled = false
+            playBtn.isEnabled = false
+            camBtn.isEnabled = false
+            seek.isEnabled = false
+            setStatus("Starting the camera…", false)
+            val f = java.io.File(store.recDir, "cam_${System.currentTimeMillis()}.mp4")
+            c.startRecording(f) { ok -> ui.post { starting = false; recBtn.isEnabled = true; beginTake(ok) } }
+        } else {
+            beginTake(false)
+        }
+    }
+
+    private fun beginTake(video: Boolean) {
+        val e = engine
+        if (e == null) {
+            if (video) thread(name = "karaoke-cam-stop") { cam?.stopRecording()?.file?.delete() }
+            camBtn.isEnabled = true
+            updateButtons()
+            return
+        }
+        e.startTake()
+        styleRec(true)
+        seek.isEnabled = false
+        playBtn.isEnabled = false
+        camBtn.isEnabled = false
+        setStatus(if (video) "Recording you on camera. Sing it!" else "Recording. Sing it!", true)
+        if (camOn && !video) toast("The camera wasn't ready, so this take is sound only.")
     }
 
     override fun onSongEnded() {
@@ -636,29 +751,58 @@ class MainActivity : Activity(), Engine.Listener {
         thread(name = "karaoke-mix") {
             var saved: Store.Recording? = null
             var err: String? = null
+            var videoErr: String? = null
+            var clip: Cam.Clip? = null
             try {
                 val take = e.stopTake()
+                clip = try { cam?.stopRecording() } catch (ex: Exception) { null }
                 if (take != null && take.frames > 0) {
                     val id = take.vocal.name.removeSuffix("_vocal.wav")
                     val mix = java.io.File(take.vocal.parentFile, "${id}_mix.wav")
                     Mixer.render(take.vocal, take.frames, d, take.startSong, preset, tv, 1f, e.rate, mix)
-                    saved = store.saveRecording(id, mix, s?.name ?: "Recording", preset.name, (take.frames / e.rate).toInt())
+                    var video: java.io.File? = null
+                    val c = clip
+                    if (c != null) {
+                        ui.post { setStatus("Putting your video together…", false) }
+                        val vf = java.io.File(take.vocal.parentFile, "${id}_video.mp4")
+                        try {
+                            Video.make(c.file, c.rotation, c.startNanos, mix, take.zeroNanos, vf, cacheDir)
+                            video = vf
+                        } catch (ex: Exception) {
+                            vf.delete()
+                            videoErr = ex.message ?: "unknown error"
+                        }
+                    }
+                    saved = store.saveRecording(id, mix, s?.name ?: "Recording", preset.name, (take.frames / e.rate).toInt(), video)
                 }
             } catch (ex: Exception) {
                 err = ex.message
+            } finally {
+                clip?.file?.delete()
             }
             ui.post {
                 saving = false
                 styleRec(false)
                 seek.isEnabled = true
+                camBtn.isEnabled = true
                 updateButtons()
                 when {
                     saved != null -> {
-                        setStatus("Saved to Recordings and Music › Karaoke.", true)
+                        val hasVideo = saved!!.video != null
+                        setStatus(
+                            when {
+                                hasVideo -> "Saved to Recordings, Movies › Karaoke and Music › Karaoke."
+                                videoErr != null -> "Sound saved, but the video could not be made: $videoErr"
+                                else -> "Saved to Recordings and Music › Karaoke."
+                            }, videoErr == null
+                        )
                         AlertDialog.Builder(this)
                             .setTitle("Recording saved")
-                            .setMessage("Listen to it now?")
-                            .setPositiveButton("Listen") { _, _ -> show(2); playRec(saved!!) }
+                            .setMessage(if (hasVideo) "Watch it now?" else "Listen to it now?")
+                            .setPositiveButton(if (hasVideo) "Watch" else "Listen") { _, _ ->
+                                show(2)
+                                if (hasVideo) watchRec(saved!!) else playRec(saved!!)
+                            }
                             .setNegativeButton("Sing again", null)
                             .show()
                     }
@@ -684,8 +828,8 @@ class MainActivity : Activity(), Engine.Listener {
         if (engine != null || loading) { updateButtons(); return }
         val d = decoded ?: return
         if (current == null) return
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            if (!asking) { asking = true; requestPermissions(missingPerms(), REQ_MIC) }
             setStatus("Allow the microphone to sing.", false)
             return
         }
@@ -823,15 +967,16 @@ class MainActivity : Activity(), Engine.Listener {
                 typeface = Typeface.DEFAULT_BOLD
             }
             val info = TextView(this).apply {
-                text = "${r.label} · ${fmt(r.seconds.toLong())}" + if (r.effect.isNotBlank()) " · ${r.effect}" else ""
+                text = "${r.label} · ${fmt(r.seconds.toLong())}" + (if (r.effect.isNotBlank()) " · ${r.effect}" else "") + (if (r.video != null) " · Video" else "")
                 textSize = 12f
                 setTextColor(faint)
             }
             val playing = playingId == r.id
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
+                if (r.video != null) addView(btn("Watch") { watchRec(r) }.also { styleBtn(it, true) }, weighted())
                 addView(btn(if (playing) "Stop" else "Play") { if (playingId == r.id) { stopPlayer(); renderRecs() } else playRec(r) }.also { styleBtn(it, playing) }, weighted())
-                addView(btn("Download") { downloadRec(r) }.also { styleBtn(it, true) }, weighted())
+                addView(btn("Download") { downloadRec(r) }.also { styleBtn(it, r.video == null) }, weighted())
             }
             val row2 = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -860,6 +1005,30 @@ class MainActivity : Activity(), Engine.Listener {
             toast("Could not play that recording.")
         }
         renderRecs()
+    }
+
+    private fun watchRec(r: Store.Recording) {
+        val f = r.video ?: return
+        stopPlayer()
+        renderRecs()
+        val vv = VideoView(this)
+        val box = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(vv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        }
+        vv.setVideoPath(f.absolutePath)
+        vv.setOnPreparedListener { it.start() }
+        vv.setOnErrorListener { _, _, _ -> toast("Could not play that video."); true }
+        vv.setOnClickListener { if (vv.isPlaying) vv.pause() else vv.start() }
+        val holder = FrameLayout(this).apply {
+            addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.7).toInt()))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(r.song)
+            .setView(holder)
+            .setPositiveButton("Close", null)
+            .setOnDismissListener { vv.stopPlayback() }
+            .show()
     }
 
     private fun stopPlayer() {
@@ -896,15 +1065,18 @@ class MainActivity : Activity(), Engine.Listener {
     }
 
     private fun downloadRec(r: Store.Recording) {
-        val choices = arrayOf("M4A · smaller, plays everywhere", "WAV · full studio quality")
+        val kinds = mutableListOf<Pair<String, String>>()
+        if (r.video != null) kinds.add("mp4" to "MP4 · your video with the studio sound")
+        kinds.add("m4a" to "M4A · sound only, smaller, plays everywhere")
+        kinds.add("wav" to "WAV · sound only, full studio quality")
         AlertDialog.Builder(this)
             .setTitle("Download to your phone")
-            .setItems(choices) { _, which ->
-                val m4a = which == 0
-                toast(if (m4a) "Making the M4A…" else "Saving…")
+            .setItems(kinds.map { it.second }.toTypedArray()) { _, which ->
+                val kind = kinds[which].first
+                toast(if (kind == "m4a") "Making the M4A…" else "Saving…")
                 thread(name = "karaoke-download") {
                     val msg = try {
-                        "Saved to Downloads › Karaoke: " + store.download(r, m4a)
+                        "Saved to Downloads › Karaoke: " + store.download(r, kind)
                     } catch (e: Exception) {
                         "Could not download: ${e.message ?: "unknown error"}"
                     }
@@ -918,13 +1090,14 @@ class MainActivity : Activity(), Engine.Listener {
     }
 
     private fun shareRec(r: Store.Recording) {
-        val u = r.mediaUri
+        val isVideo = r.videoUri != null
+        val u = r.videoUri ?: r.mediaUri
         if (u == null) {
             toast("This recording is not in Music › Karaoke, so it can't be shared.")
             return
         }
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = "audio/wav"
+            type = if (isVideo) "video/mp4" else "audio/wav"
             putExtra(Intent.EXTRA_STREAM, u)
             putExtra(Intent.EXTRA_SUBJECT, "${r.song} (karaoke)")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1050,5 +1223,6 @@ class MainActivity : Activity(), Engine.Listener {
         private const val REQ_SONGS = 2
         private const val REQ_LYRICS = 3
         private const val REQ_RESTORE = 4
+        private const val REQ_CAM = 5
     }
 }

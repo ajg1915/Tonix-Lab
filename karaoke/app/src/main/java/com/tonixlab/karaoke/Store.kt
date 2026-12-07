@@ -24,7 +24,9 @@ class Store(private val ctx: Context) {
         val song: String,
         val effect: String,
         val mediaUri: Uri?,
-        val seconds: Int
+        val seconds: Int,
+        val video: File? = null,
+        val videoUri: Uri? = null
     ) {
         val label: String
             get() = try {
@@ -102,7 +104,9 @@ class Store(private val ctx: Context) {
                         id, mix, File(recDir, "${id}_vocal.wav"),
                         o.optString("song", "Recording"), o.optString("effect", ""),
                         o.optString("mediaUri", "").takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
-                        o.optInt("seconds", 0)
+                        o.optInt("seconds", 0),
+                        File(recDir, "${id}_video.mp4").takeIf { it.exists() },
+                        o.optString("videoUri", "").takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
                     )
                 )
             } catch (e: Exception) {
@@ -113,22 +117,30 @@ class Store(private val ctx: Context) {
     }
 
     /** Saves a finished mix's details and puts a copy in Music › Karaoke so any app can open it. */
-    fun saveRecording(id: String, mix: File, song: String, effect: String, seconds: Int): Recording {
-        val nice = "${song.take(40)} - ${id.removePrefix("rec_")}.wav".replace(Regex("[^A-Za-z0-9 ._()-]"), "_")
-        val media = publish(mix, nice)
+    fun saveRecording(id: String, mix: File, song: String, effect: String, seconds: Int, video: File? = null): Recording {
+        val base = "${song.take(40)} - ${id.removePrefix("rec_")}".replace(Regex("[^A-Za-z0-9 ._()-]"), "_")
+        val media = publish(mix, "$base.wav")
+        val vMedia = video?.let { publishVideo(it, "$base.mp4") }
         val o = JSONObject().put("song", song).put("effect", effect).put("seconds", seconds)
         if (media != null) o.put("mediaUri", media.toString())
+        if (vMedia != null) o.put("videoUri", vMedia.toString())
         File(recDir, "$id.json").writeText(o.toString())
-        return Recording(id, mix, File(recDir, "${id}_vocal.wav"), song, effect, media, seconds)
+        return Recording(id, mix, File(recDir, "${id}_vocal.wav"), song, effect, media, seconds, video, vMedia)
+    }
+
+    /** Leftover camera clips from a take that never finished (for example if the app was closed). */
+    fun cleanCameraLeftovers() {
+        recDir.listFiles { f -> f.name.startsWith("cam_") && f.name.endsWith(".mp4") }?.forEach { it.delete() }
     }
 
     fun deleteRecording(r: Recording) {
-        r.mediaUri?.let {
+        listOfNotNull(r.mediaUri, r.videoUri).forEach {
             try {
                 ctx.contentResolver.delete(it, null, null)
             } catch (e: Exception) {
             }
         }
+        r.video?.delete()
         r.mix.delete()
         r.vocal.delete()
         File(recDir, "${r.id}.json").delete()
@@ -137,21 +149,24 @@ class Store(private val ctx: Context) {
     /**
      * Saves a copy of a recording in the phone's Downloads › Karaoke folder.
      * WAV is the full-quality file; M4A is about a tenth of the size and plays everywhere.
+     * MP4 is the video with your sound, for takes filmed with the camera.
      * Returns the file name that was saved.
      */
-    fun download(r: Recording, m4a: Boolean): String {
+    fun download(r: Recording, kind: String): String {
+        val m4a = kind == "m4a"
+        val mp4 = kind == "mp4"
         val base = "${r.song.take(40)} - ${r.label}".replace(Regex("[^A-Za-z0-9 ._()-]"), "_").trim()
-        val name = base + if (m4a) ".m4a" else ".wav"
+        val name = base + when { m4a -> ".m4a"; mp4 -> ".mp4"; else -> ".wav" }
         var tmp: File? = null
-        val src = if (m4a) {
-            File(ctx.cacheDir, "${r.id}.m4a").also { tmp = it; Aac.encode(r.mix, it) }
-        } else {
-            r.mix
+        val src = when {
+            m4a -> File(ctx.cacheDir, "${r.id}.m4a").also { tmp = it; Aac.encode(r.mix, it) }
+            mp4 -> r.video ?: throw IllegalStateException("This take has no video")
+            else -> r.mix
         }
         try {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, if (m4a) "audio/mp4" else "audio/wav")
+                put(MediaStore.MediaColumns.MIME_TYPE, when { m4a -> "audio/mp4"; mp4 -> "video/mp4"; else -> "audio/wav" })
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Karaoke")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -216,6 +231,27 @@ class Store(private val ctx: Context) {
         }
     } catch (e: Exception) {
         0
+    }
+
+    /** Puts a copy of a karaoke video in Movies › Karaoke so it shows in the gallery. */
+    private fun publishVideo(f: File, name: String): Uri? = try {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Karaoke")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val col = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val uri = ctx.contentResolver.insert(col, values)
+        if (uri != null) {
+            ctx.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            ctx.contentResolver.update(uri, values, null, null)
+        }
+        uri
+    } catch (e: Exception) {
+        null
     }
 
     private fun publish(f: File, name: String): Uri? = try {

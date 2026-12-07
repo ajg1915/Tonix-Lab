@@ -7,8 +7,9 @@ An Android karaoke app. Sing into a USB / Type-C mic while the backing track pla
 - **Songs**: add backing tracks (MP3, M4A, WAV, OGG, FLAC) from your phone and keep them in a list.
 - **Lyrics**: paste lyrics for each song or load a `.txt` / `.lrc` file. LRC lyrics (`[01:23.45] line`) light up in time; plain lyrics scroll along with the song.
 - **Sing**: the mic comes from your Type-C mic and the music goes to your wireless buds, at the same time. The app measures the Bluetooth delay and lines your voice up with the track. Settings has an Align slider for a manual nudge.
+- **Camera**: the front camera shows you in the corner of the Sing screen. With Camera on, Record films you while you sing, and the video gets the finished studio sound (your voice effect over the track), lined up with your lips. Tap Camera to turn it off for sound-only takes.
 - **Voice effects**: Dry, Studio, Hall, Echo, Old Soul and Stadium. Your voice is recorded clean, and the effect is added when the recording is mixed.
-- **Recordings**: play, download (M4A or WAV, to Downloads › Karaoke), share or delete your takes. Each one is also saved in **Music › Karaoke** on the phone.
+- **Recordings**: watch, play, download (MP4 video, M4A or WAV, to Downloads › Karaoke), share or delete your takes. Each one is also saved in **Music › Karaoke**, and videos in **Movies › Karaoke**.
 
 ## Install
 
@@ -34,6 +35,8 @@ Needs JDK 17 and Android SDK 34. Phones need Android 10 or newer.
 | File | What it is |
 | --- | --- |
 | `MainActivity.kt` | The three screens: Songs, Sing, Recordings |
+| `Cam.kt` | Front camera: preview and filming |
+| `Video.kt` | Puts the camera clip and the mix together into an MP4, in sync |
 | `Engine.kt` | Live audio: mic in, music out, Bluetooth delay sync, recording |
 | `TrackDecoder.kt` | Opens songs with Android's own decoder |
 | `Fx.kt` | Voice effects: low cut, compressor, echo, reverb |
