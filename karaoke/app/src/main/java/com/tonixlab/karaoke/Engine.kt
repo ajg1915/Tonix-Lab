@@ -57,6 +57,8 @@ class Engine(
     @Volatile var trackVol = 0.8f
     @Volatile var hearSelf = false
     @Volatile var selfVol = 0.8f
+    /** Your voice level (1 = as recorded). Used for what you hear; the mix uses the same level. */
+    @Volatile var micGain = 1f
     @Volatile var alignMs = 0
     @Volatile var fxPreset: Fx.Preset = Fx.PRESETS[1]
 
@@ -246,7 +248,7 @@ class Engine(
                 val want = fxPreset
                 if (monFx.preset !== want) monFx = Fx(rate, want)
                 for (i in 0 until n) {
-                    ring[(ringW % ring.size).toInt()] = monFx.process(buf[i] / 32768f)
+                    ring[(ringW % ring.size).toInt()] = monFx.process(buf[i] / 32768f) * micGain
                     ringW++
                 }
                 if (ringW - ringR > ring.size / 2) ringR = ringW - block

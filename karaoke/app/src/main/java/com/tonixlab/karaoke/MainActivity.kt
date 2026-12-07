@@ -87,6 +87,8 @@ class MainActivity : Activity(), Engine.Listener {
     private lateinit var selfSwitch: Switch
     private lateinit var trackVolBar: SeekBar
     private lateinit var selfVolBar: SeekBar
+    private lateinit var micBar: SeekBar
+    private lateinit var micText: TextView
     private lateinit var alignBar: SeekBar
     private lateinit var alignText: TextView
     private lateinit var statusText: TextView
@@ -480,6 +482,13 @@ class MainActivity : Activity(), Engine.Listener {
         }
         trackVolBar = slider(100, prefs.getInt("trackVol", 80)) { v -> engine?.trackVol = v / 100f; prefs.edit().putInt("trackVol", v).apply() }
         selfVolBar = slider(100, prefs.getInt("selfVol", 80)) { v -> engine?.selfVol = v / 100f; prefs.edit().putInt("selfVol", v).apply() }
+        micText = TextView(this).apply { textSize = 12f; setTextColor(mute) }
+        micBar = slider(150, prefs.getInt("micVol", 100)) { v ->
+            engine?.micGain = v / 100f
+            prefs.edit().putInt("micVol", v).apply()
+            showMic()
+        }
+        showMic()
         alignText = TextView(this).apply { textSize = 12f; setTextColor(mute) }
         alignBar = slider(500, prefs.getInt("alignMs", 0) + 100) { v ->
             engine?.alignMs = v - 100
@@ -521,6 +530,9 @@ class MainActivity : Activity(), Engine.Listener {
             addView(timeText, lp(2))
             addView(buttons, lp(8))
             addView(fxSpin, lp(10))
+            addView(label("My voice in the recording"), lp(10))
+            addView(micBar)
+            addView(micText)
             addView(statusText, lp(8))
             addView(setToggle, lp(4))
             addView(settings, lp(4))
@@ -748,6 +760,7 @@ class MainActivity : Activity(), Engine.Listener {
         setStatus("Mixing your recording…", false)
         val preset = Fx.PRESETS[fxSpin.selectedItemPosition.coerceIn(0, Fx.PRESETS.size - 1)]
         val tv = trackVolBar.progress / 100f
+        val mv = micBar.progress / 100f
         thread(name = "karaoke-mix") {
             var saved: Store.Recording? = null
             var err: String? = null
@@ -759,7 +772,7 @@ class MainActivity : Activity(), Engine.Listener {
                 if (take != null && take.frames > 0) {
                     val id = take.vocal.name.removeSuffix("_vocal.wav")
                     val mix = java.io.File(take.vocal.parentFile, "${id}_mix.wav")
-                    Mixer.render(take.vocal, take.frames, d, take.startSong, preset, tv, 1f, e.rate, mix)
+                    Mixer.render(take.vocal, take.frames, d, take.startSong, preset, tv, mv, e.rate, mix)
                     var video: java.io.File? = null
                     val c = clip
                     if (c != null) {
@@ -813,6 +826,15 @@ class MainActivity : Activity(), Engine.Listener {
         }
     }
 
+    private fun showMic() {
+        val v = micBar.progress
+        micText.text = when {
+            v == 100 -> "100% · normal"
+            v < 100 -> "$v% · quieter than the music"
+            else -> "$v% · louder"
+        }
+    }
+
     private fun showAlign() {
         val ms = alignBar.progress - 100
         alignText.text = when {
@@ -844,6 +866,7 @@ class MainActivity : Activity(), Engine.Listener {
             val e = Engine(this, inDev, outDev, d, store.recDir, this)
             e.trackVol = trackVolBar.progress / 100f
             e.selfVol = selfVolBar.progress / 100f
+            e.micGain = micBar.progress / 100f
             e.alignMs = alignBar.progress - 100
             e.fxPreset = Fx.PRESETS[fxSpin.selectedItemPosition.coerceIn(0, Fx.PRESETS.size - 1)]
             e.hearSelf = outDev != null && !Engine.isBt(outDev.type) && outDev.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
