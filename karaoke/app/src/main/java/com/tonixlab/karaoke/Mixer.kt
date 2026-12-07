@@ -36,7 +36,8 @@ object Mixer {
         trackVol: Float,
         vocalVol: Float,
         rate: Int,
-        out: File
+        out: File,
+        progress: (Float) -> Unit = {}
     ) {
         val fx = Fx(rate, preset)
         val tail = if (preset.reverb > 0f || preset.echo > 0f) rate * 2L else 0L // let the reverb ring out
@@ -70,6 +71,7 @@ object Mixer {
                     }
                     mo.write(ob.array())
                     done += want
+                    if ((done / chunk) % 64 == 0L) progress(done.toFloat() / total)
                 }
             }
         }

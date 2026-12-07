@@ -11,7 +11,7 @@ import java.nio.ByteOrder
 
 /** Turns one of the app's WAV recordings into an M4A (AAC) file with Android's own encoder. */
 object Aac {
-    fun encode(wav: File, out: File, bitRate: Int = 192_000) {
+    fun encode(wav: File, out: File, bitRate: Int = 192_000, progress: (Float) -> Unit = {}) {
         RandomAccessFile(wav, "r").use { inp ->
             val hdr = ByteArray(44)
             inp.readFully(hdr)
@@ -24,7 +24,7 @@ object Aac {
             val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, ch).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 65536)
             }
             val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -34,47 +34,59 @@ object Aac {
             var track = -1
             var muxing = false
             val info = MediaCodec.BufferInfo()
-            val chunk = ByteArray(8192)
+            val chunk = ByteArray(65536)
             var fed = 0L
             var inDone = false
             var outDone = false
+            var lastPct = -1
             try {
                 while (!outDone) {
-                    if (!inDone) {
-                        val ii = codec.dequeueInputBuffer(10_000)
-                        if (ii >= 0) {
-                            val buf = codec.getInputBuffer(ii)!!
-                            buf.clear()
-                            val room = minOf(buf.remaining(), chunk.size) / frameBytes * frameBytes
-                            val left = dataLen - fed
-                            val n = minOf(room.toLong(), left).toInt()
-                            val pts = (fed / frameBytes) * 1_000_000L / rate
-                            if (n <= 0) {
-                                codec.queueInputBuffer(ii, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                                inDone = true
-                            } else {
-                                inp.readFully(chunk, 0, n)
-                                buf.put(chunk, 0, n)
-                                codec.queueInputBuffer(ii, 0, n, pts, 0)
-                                fed += n
+                    // Feed every free input buffer, without waiting long.
+                    while (!inDone) {
+                        val ii = codec.dequeueInputBuffer(if (fed == 0L) 10_000 else 2_000)
+                        if (ii < 0) break
+                        val buf = codec.getInputBuffer(ii)!!
+                        buf.clear()
+                        val room = minOf(buf.remaining(), chunk.size) / frameBytes * frameBytes
+                        val left = dataLen - fed
+                        val n = minOf(room.toLong(), left).toInt()
+                        val pts = (fed / frameBytes) * 1_000_000L / rate
+                        if (n <= 0) {
+                            codec.queueInputBuffer(ii, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inDone = true
+                        } else {
+                            inp.readFully(chunk, 0, n)
+                            buf.put(chunk, 0, n)
+                            codec.queueInputBuffer(ii, 0, n, pts, 0)
+                            fed += n
+                        }
+                    }
+                    // Collect everything the encoder has ready.
+                    while (true) {
+                        val oi = codec.dequeueOutputBuffer(info, if (inDone) 10_000 else 0)
+                        if (oi == MediaCodec.INFO_TRY_AGAIN_LATER) break
+                        if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            track = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxing = true
+                        } else if (oi >= 0) {
+                            val ob = codec.getOutputBuffer(oi)!!
+                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
+                            if (info.size > 0 && muxing) {
+                                ob.position(info.offset)
+                                ob.limit(info.offset + info.size)
+                                muxer.writeSampleData(track, ob, info)
+                            }
+                            codec.releaseOutputBuffer(oi, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                outDone = true
+                                break
                             }
                         }
                     }
-                    val oi = codec.dequeueOutputBuffer(info, 10_000)
-                    if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        track = muxer.addTrack(codec.outputFormat)
-                        muxer.start()
-                        muxing = true
-                    } else if (oi >= 0) {
-                        val ob = codec.getOutputBuffer(oi)!!
-                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
-                        if (info.size > 0 && muxing) {
-                            ob.position(info.offset)
-                            ob.limit(info.offset + info.size)
-                            muxer.writeSampleData(track, ob, info)
-                        }
-                        codec.releaseOutputBuffer(oi, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outDone = true
+                    if (dataLen > 0) {
+                        val pct = (fed * 100 / dataLen).toInt()
+                        if (pct != lastPct) { lastPct = pct; progress(pct / 100f) }
                     }
                 }
             } finally {

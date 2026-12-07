@@ -756,8 +756,19 @@ class MainActivity : Activity(), Engine.Listener {
         val s = current
         val d = decoded
         saving = true
+        // Show the stop right away; the saving runs in the background with a progress number.
+        styleRec(false)
         recBtn.isEnabled = false
-        setStatus("Mixing your recording…", false)
+        recBtn.text = "SAVING…"
+        setStatus("Stopped. Saving your take…", false)
+        var lastPct = -1
+        val progress = { stage: String, f: Float ->
+            val pct = (f * 100).toInt().coerceIn(0, 100)
+            if (pct != lastPct) {
+                lastPct = pct
+                ui.post { if (saving) { recBtn.text = "SAVING $pct%"; setStatus("$stage… $pct%", false) } }
+            }
+        }
         val preset = Fx.PRESETS[fxSpin.selectedItemPosition.coerceIn(0, Fx.PRESETS.size - 1)]
         val tv = trackVolBar.progress / 100f
         val mv = micBar.progress / 100f
@@ -772,14 +783,18 @@ class MainActivity : Activity(), Engine.Listener {
                 if (take != null && take.frames > 0) {
                     val id = take.vocal.name.removeSuffix("_vocal.wav")
                     val mix = java.io.File(take.vocal.parentFile, "${id}_mix.wav")
-                    Mixer.render(take.vocal, take.frames, d, take.startSong, preset, tv, mv, e.rate, mix)
+                    val hasClip = clip != null
+                    Mixer.render(take.vocal, take.frames, d, take.startSong, preset, tv, mv, e.rate, mix) { f ->
+                        progress("Mixing your sound", if (hasClip) f * 0.5f else f)
+                    }
                     var video: java.io.File? = null
                     val c = clip
                     if (c != null) {
-                        ui.post { setStatus("Putting your video together…", false) }
                         val vf = java.io.File(take.vocal.parentFile, "${id}_video.mp4")
                         try {
-                            Video.make(c.file, c.rotation, c.startNanos, mix, take.zeroNanos, vf, cacheDir)
+                            Video.make(c.file, c.rotation, c.startNanos, mix, take.zeroNanos, vf, cacheDir) { f ->
+                                progress("Putting your video together", 0.5f + f * 0.5f)
+                            }
                             video = vf
                         } catch (ex: Exception) {
                             vf.delete()

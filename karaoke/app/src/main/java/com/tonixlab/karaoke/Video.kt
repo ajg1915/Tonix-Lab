@@ -16,7 +16,7 @@ object Video {
      * [clipStartNanos] is when the camera's first frame was taken; [mixZeroNanos] is the moment
      * that the mix's first sample belongs to. Both are on the System.nanoTime clock.
      */
-    fun make(clip: File, rotation: Int, clipStartNanos: Long, mix: File, mixZeroNanos: Long, out: File, tmpDir: File) {
+    fun make(clip: File, rotation: Int, clipStartNanos: Long, mix: File, mixZeroNanos: Long, out: File, tmpDir: File, progress: (Float) -> Unit = {}) {
         var videoLeadUs = 0L
         var audioLeadUs = 0L
         if (mixZeroNanos > 0L && clipStartNanos > 0L && kotlin.math.abs(clipStartNanos - mixZeroNanos) < 5_000_000_000L) {
@@ -26,8 +26,9 @@ object Video {
         }
         val aac = File(tmpDir, out.nameWithoutExtension + "_audio.m4a")
         try {
-            Aac.encode(mix, aac)
+            Aac.encode(mix, aac) { f -> progress(f * 0.85f) }
             mux(clip, rotation, videoLeadUs, aac, audioLeadUs, out)
+            progress(1f)
         } finally {
             aac.delete()
         }
