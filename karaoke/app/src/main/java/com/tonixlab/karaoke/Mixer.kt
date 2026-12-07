@@ -75,9 +75,12 @@ object Mixer {
         }
     }
 
-    private fun clip(v: Float): Short = when {
-        v > 32767f -> Short.MAX_VALUE
-        v < -32768f -> Short.MIN_VALUE
-        else -> v.toInt().toShort()
+    /** Soft limiter: loud peaks are rounded off smoothly instead of cracking. */
+    private fun clip(v: Float): Short {
+        val knee = 24000f
+        val a = kotlin.math.abs(v)
+        val out = if (a <= knee) a else knee + (32767f - knee) * kotlin.math.tanh(((a - knee) / (32767f - knee)).toDouble()).toFloat()
+        val sgn = if (v < 0f) -out else out
+        return sgn.coerceIn(-32768f, 32767f).toInt().toShort()
     }
 }
